@@ -1,0 +1,647 @@
+--[[
+    GAKURAN ULTIMATE - VERSÃO FUNCIONAL
+    Baseado nos scripts: Cerberus, Haze1337
+    Compatível: Delta, Fluxus, Hydrogen, Mobile
+]]
+
+-- ORION LIBRARY (Interface bonita)
+local OrionLib = loadstring(game:HttpGet('https://raw.githubusercontent.com/shlexware/Orion/main/source'))()
+
+-- SERVIÇOS
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local LocalPlayer = Players.LocalPlayer
+
+-- CONFIGURAÇÕES
+getgenv().GakuranConfig = {
+    AutoParry = {
+        Enabled = false,
+        Distance = 12,
+        Timing = 0.15,
+        OnlyM2 = false,
+        AntiSpam = true
+    },
+    AutoRhythm = {
+        Enabled = false,
+        PerfectNotes = true,
+        AutoPlay = true
+    },
+    Combat = {
+        AutoSprint = false,
+        NoRagdoll = false,
+        AntiGrab = false,
+        NoSlowdown = false
+    },
+    ESP = {
+        Enabled = false,
+        ShowName = true,
+        ShowDistance = true,
+        ShowHealth = true,
+        MaxDistance = 100
+    }
+}
+
+-- VARIÁVEIS
+local LastParry = 0
+local ParryCooldown = false
+local ESPObjects = {}
+
+-- FUNÇÕES ÚTEIS
+local function GetCharacter(player)
+    return player and player.Character
+end
+
+local function GetRoot(character)
+    return character and character:FindFirstChild("HumanoidRootPart")
+end
+
+local function GetHumanoid(character)
+    return character and character:FindFirstChild("Humanoid")
+end
+
+local function GetDistance(pos1, pos2)
+    return (pos1 - pos2).Magnitude
+end
+
+-- ANTI-DETECT BÁSICO
+local function AntiDetect()
+    -- Anti-kick
+    local mt = getrawmetatable(game)
+    local oldNamecall = mt.__namecall
+    setreadonly(mt, false)
+    
+    mt.__namecall = newcclosure(function(self, ...)
+        local method = getnamecallmethod()
+        if method == "Kick" then
+            return warn("[ANTI-KICK] Tentativa bloqueada")
+        end
+        return oldNamecall(self, ...)
+    end)
+    
+    setreadonly(mt, true)
+end
+
+pcall(AntiDetect)
+
+-- AUTO PARRY (Método que funciona no Gakuran)
+local function DoParry()
+    if ParryCooldown then return end
+    if tick() - LastParry < 0.25 then return end
+    
+    ParryCooldown = true
+    LastParry = tick()
+    
+    -- Método 1: Tecla F
+    pcall(function()
+        keypress(0x46)
+        wait(0.1)
+        keyrelease(0x46)
+    end)
+    
+    -- Método 2: RemoteEvent (se existir)
+    pcall(function()
+        local remotes = ReplicatedStorage:WaitForChild("Remotes", 1)
+        if remotes then
+            local block = remotes:FindFirstChild("Block") or remotes:FindFirstChild("Parry")
+            if block then
+                block:FireServer(true)
+                wait(0.1)
+                block:FireServer(false)
+            end
+        end
+    end)
+    
+    wait(0.25)
+    ParryCooldown = false
+end
+
+-- DETECÇÃO DE ATAQUE (Sistema do Gakuran)
+local function CheckAttack()
+    if not getgenv().GakuranConfig.AutoParry.Enabled then return end
+    
+    local myChar = GetCharacter(LocalPlayer)
+    if not myChar then return end
+    
+    local myRoot = GetRoot(myChar)
+    if not myRoot then return end
+    
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player == LocalPlayer then continue end
+        
+        local char = GetCharacter(player)
+        if not char then continue end
+        
+        local root = GetRoot(char)
+        if not root then continue end
+        
+        local distance = GetDistance(myRoot.Position, root.Position)
+        if distance > getgenv().GakuranConfig.AutoParry.Distance then continue end
+        
+        -- Verifica se está atacando (animações)
+        local humanoid = GetHumanoid(char)
+        if humanoid then
+            local animator = humanoid:FindFirstChild("Animator")
+            if animator then
+                for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+                    if track.IsPlaying then
+                        local name = track.Name:lower()
+                        
+                        -- Detecta ataques
+                        if name:find("attack") or name:find("punch") or 
+                           name:find("kick") or name:find("swing") or 
+                           name:find("m1") or name:find("m2") or 
+                           name:find("strike") or name:find("hit") then
+                            
+                            -- Verifica timing
+                            local timePos = track.TimePosition
+                            local length = track.Length
+                            local remaining = length - timePos
+                            
+                            -- Timing perfeito
+                            if remaining > 0 and remaining < 0.35 then
+                                DoParry()
+                                return
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        
+        -- Detecção por proximidade e direção
+        local myPos = myRoot.Position
+        local theirPos = root.Position
+        local direction = (theirPos - myPos).Unit
+        local lookDir = myRoot.CFrame.LookVector
+        
+        -- Se estiverem próximos e o inimigo estiver olhando para você
+        if distance < 8 then
+            local dot = direction:Dot(lookDir)
+            if dot > 0.5 then -- Inimigo está na sua frente
+                DoParry()
+            end
+        end
+    end
+end
+
+-- AUTO RHYTHM (Sistema musical)
+local RhythmConnection = nil
+
+local function StartAutoRhythm()
+    if RhythmConnection then return end
+    
+    RhythmConnection = RunService.RenderStepped:Connect(function()
+        if not getgenv().GakuranConfig.AutoRhythm.Enabled then return end
+        
+        local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+        if not playerGui then return end
+        
+        -- Procura por notas musicais
+        for _, gui in ipairs(playerGui:GetDescendants()) do
+            if gui:IsA("ImageButton") or gui:IsA("TextButton") then
+                local name = gui.Name:lower()
+                
+                -- Detecta notas
+                if name:find("note") or name:find("key") or 
+                   name:find("button") or name:find("hit") then
+                    
+                    if gui.Visible and gui.Active then
+                        -- Verifica se está na posição correta
+                        local absPos = gui.AbsolutePosition
+                        local parent = gui.Parent
+                        
+                        if parent then
+                            -- Procura linha de hit
+                            for _, sibling in ipairs(parent:GetDescendants()) do
+                                if sibling.Name:lower():find("line") or 
+                                   sibling.Name:lower():find("target") or
+                                   sibling.Name:lower():find("hit") then
+                                    
+                                    local noteY = absPos.Y
+                                    local lineY = sibling.AbsolutePosition.Y
+                                    
+                                    -- Se a nota está próxima da linha
+                                    if math.abs(noteY - lineY) < 20 then
+                                        if not gui:GetAttribute("AlreadyHit") then
+                                            gui:SetAttribute("AlreadyHit", true)
+                                            
+                                            -- Determina tecla pela posição
+                                            local key = Enum.KeyCode.D
+                                            local x = absPos.X
+                                            
+                                            if x < 200 then key = Enum.KeyCode.D
+                                            elseif x < 400 then key = Enum.KeyCode.F
+                                            elseif x < 600 then key = Enum.KeyCode.J
+                                            else key = Enum.KeyCode.K end
+                                            
+                                            -- Simula tecla
+                                            pcall(function()
+                                                VirtualInputManager:SendKeyEvent(true, key, false, game)
+                                                wait(0.05)
+                                                VirtualInputManager:SendKeyEvent(false, key, false, game)
+                                            end)
+                                            
+                                            -- Clica no botão também
+                                            pcall(function()
+                                                if gui:IsA("GuiButton") then
+                                                    for _, conn in ipairs(getconnections(gui.MouseButton1Click)) do
+                                                        conn:Fire()
+                                                    end
+                                                end
+                                            end)
+                                            
+                                            -- Reseta flag
+                                            delay(0.3, function()
+                                                gui:SetAttribute("AlreadyHit", nil)
+                                            end)
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end)
+end
+
+-- ESP SYSTEM
+local function CreateESP(player)
+    if player == LocalPlayer then return end
+    
+    local drawings = {
+        Box = Drawing.new("Square"),
+        Name = Drawing.new("Text"),
+        Distance = Drawing.new("Text"),
+        Health = Drawing.new("Text")
+    }
+    
+    drawings.Box.Visible = false
+    drawings.Box.Thickness = 1.5
+    drawings.Box.Color = Color3.fromRGB(255, 50, 50)
+    drawings.Box.Filled = false
+    
+    drawings.Name.Visible = false
+    drawings.Name.Size = 14
+    drawings.Name.Center = true
+    drawings.Name.Color = Color3.new(1, 1, 1)
+    drawings.Name.Outline = true
+    drawings.Name.Font = Drawing.Fonts.UI
+    
+    drawings.Distance.Visible = false
+    drawings.Distance.Size = 13
+    drawings.Distance.Center = true
+    drawings.Distance.Color = Color3.fromRGB(255, 255, 0)
+    drawings.Distance.Outline = true
+    
+    drawings.Health.Visible = false
+    drawings.Health.Size = 13
+    drawings.Health.Center = true
+    drawings.Health.Outline = true
+    
+    local connection
+    connection = RunService.RenderStepped:Connect(function()
+        if not getgenv().GakuranConfig.ESP.Enabled then
+            for _, d in pairs(drawings) do
+                if type(d) == "table" and d.Visible ~= nil then
+                    d.Visible = false
+                end
+            end
+            return
+        end
+        
+        local char = GetCharacter(player)
+        if not char then
+            for _, d in pairs(drawings) do
+                if type(d) == "table" and d.Visible ~= nil then
+                    d.Visible = false
+                end
+            end
+            return
+        end
+        
+        local root = GetRoot(char)
+        local humanoid = GetHumanoid(char)
+        local myRoot = GetRoot(GetCharacter(LocalPlayer))
+        
+        if not root or not myRoot then
+            for _, d in pairs(drawings) do
+                if type(d) == "table" and d.Visible ~= nil then
+                    d.Visible = false
+                end
+            end
+            return
+        end
+        
+        local distance = GetDistance(root.Position, myRoot.Position)
+        if distance > getgenv().GakuranConfig.ESP.MaxDistance then
+            for _, d in pairs(drawings) do
+                if type(d) == "table" and d.Visible ~= nil then
+                    d.Visible = false
+                end
+            end
+            return
+        end
+        
+        local pos, onScreen = Workspace.CurrentCamera:WorldToViewportPoint(root.Position)
+        if not onScreen then
+            for _, d in pairs(drawings) do
+                if type(d) == "table" and d.Visible ~= nil then
+                    d.Visible = false
+                end
+            end
+            return
+        end
+        
+        -- Calcula tamanho da box
+        local size = 2000 / pos.Z
+        local boxSize = Vector2.new(size * 0.6, size * 1.2)
+        local boxPos = Vector2.new(pos.X - boxSize.X / 2, pos.Y - boxSize.Y / 2)
+        
+        -- Atualiza box
+        drawings.Box.Size = boxSize
+        drawings.Box.Position = boxPos
+        drawings.Box.Visible = true
+        
+        -- Nome
+        if getgenv().GakuranConfig.ESP.ShowName then
+            drawings.Name.Text = player.Name
+            drawings.Name.Position = Vector2.new(pos.X, boxPos.Y - 20)
+            drawings.Name.Visible = true
+        else
+            drawings.Name.Visible = false
+        end
+        
+        -- Distância
+        if getgenv().GakuranConfig.ESP.ShowDistance then
+            drawings.Distance.Text = string.format("%.1fm", distance)
+            drawings.Distance.Position = Vector2.new(pos.X, boxPos.Y + boxSize.Y + 5)
+            drawings.Distance.Visible = true
+        else
+            drawings.Distance.Visible = false
+        end
+        
+        -- Vida
+        if getgenv().GakuranConfig.ESP.ShowHealth and humanoid then
+            drawings.Health.Text = string.format("%d HP", math.floor(humanoid.Health))
+            drawings.Health.Position = Vector2.new(pos.X, boxPos.Y + boxSize.Y + 20)
+            drawings.Health.Color = Color3.fromRGB(
+                255 * (1 - humanoid.Health/humanoid.MaxHealth),
+                255 * (humanoid.Health/humanoid.MaxHealth),
+                0
+            )
+            drawings.Health.Visible = true
+        else
+            drawings.Health.Visible = false
+        end
+    end)
+    
+    ESPObjects[player] = {drawings = drawings, connection = connection}
+end
+
+local function RemoveESP(player)
+    local data = ESPObjects[player]
+    if data then
+        if data.connection then
+            data.connection:Disconnect()
+        end
+        for _, d in pairs(data.drawings) do
+            if type(d) == "table" and d.Remove then
+                d:Remove()
+            end
+        end
+        ESPObjects[player] = nil
+    end
+end
+
+local function InitESP()
+    for _, player in ipairs(Players:GetPlayers()) do
+        CreateESP(player)
+    end
+    
+    Players.PlayerAdded:Connect(function(player)
+        CreateESP(player)
+    end)
+    
+    Players.PlayerRemoving:Connect(function(player)
+        RemoveESP(player)
+    end)
+end
+
+-- COMBAT FEATURES
+local function InitCombat()
+    -- Auto Sprint
+    RunService.RenderStepped:Connect(function()
+        if getgenv().GakuranConfig.Combat.AutoSprint then
+            local char = GetCharacter(LocalPlayer)
+            if char then
+                local humanoid = GetHumanoid(char)
+                if humanoid and humanoid.MoveDirection.Magnitude > 0 then
+                    pcall(function()
+                        local sprintEvent = ReplicatedStorage:FindFirstChild("Sprint", true)
+                        if sprintEvent then
+                            sprintEvent:FireServer(true)
+                        end
+                    end)
+                end
+            end
+        end
+    end)
+    
+    -- Anti Ragdoll
+    if getgenv().GakuranConfig.Combat.NoRagdoll then
+        LocalPlayer.CharacterAdded:Connect(function(char)
+            local humanoid = char:WaitForChild("Humanoid")
+            humanoid.StateChanged:Connect(function(old, new)
+                if new == Enum.HumanoidStateType.Physics then
+                    humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+                end
+            end)
+        end)
+    end
+end
+
+-- CRIAÇÃO DA INTERFACE ORION
+local Window = OrionLib:MakeWindow({
+    Name = "🔥 Gakuran Ultimate",
+    HidePremium = false,
+    SaveConfig = true,
+    ConfigFolder = "GakuranUltimate",
+    IntroEnabled = true,
+    IntroText = "Gakaran Ultimate",
+    IntroIcon = "rbxassetid://7734068321"
+})
+
+-- ABA AUTO PARRY
+local ParryTab = Window:MakeTab({
+    Name = "🛡️ Auto Parry",
+    Icon = "rbxassetid://7734068321"
+})
+
+ParryTab:AddToggle({
+    Name = "Auto Parry",
+    Default = false,
+    Callback = function(value)
+        getgenv().GakuranConfig.AutoParry.Enabled = value
+    end
+})
+
+ParryTab:AddSlider({
+    Name = "Distância",
+    Min = 5,
+    Max = 25,
+    Default = 12,
+    Color = Color3.fromRGB(255, 0, 0),
+    Increment = 1,
+    ValueName = "studs",
+    Callback = function(value)
+        getgenv().GakuranConfig.AutoParry.Distance = value
+    end
+})
+
+ParryTab:AddSlider({
+    Name = "Timing",
+    Min = 0.05,
+    Max = 0.5,
+    Default = 0.15,
+    Color = Color3.fromRGB(0, 255, 0),
+    Increment = 0.05,
+    ValueName = "s",
+    Callback = function(value)
+        getgenv().GakuranConfig.AutoParry.Timing = value
+    end
+})
+
+-- ABA AUTO RHYTHM
+local RhythmTab = Window:MakeTab({
+    Name = "🎵 Auto Rhythm",
+    Icon = "rbxassetid://7734032071"
+})
+
+RhythmTab:AddToggle({
+    Name = "Auto Play Música",
+    Default = false,
+    Callback = function(value)
+        getgenv().GakuranConfig.AutoRhythm.Enabled = value
+        if value then
+            StartAutoRhythm()
+        end
+    end
+})
+
+RhythmTab:AddToggle({
+    Name = "Apenas Notas Perfeitas",
+    Default = true,
+    Callback = function(value)
+        getgenv().GakuranConfig.AutoRhythm.PerfectNotes = value
+    end
+})
+
+-- ABA ESP
+local ESPTab = Window:MakeTab({
+    Name = "👁️ ESP",
+    Icon = "rbxassetid://7733774602"
+})
+
+ESPTab:AddToggle({
+    Name = "ESP Jogadores",
+    Default = false,
+    Callback = function(value)
+        getgenv().GakuranConfig.ESP.Enabled = value
+    end
+})
+
+ESPTab:AddToggle({
+    Name = "Mostrar Nome",
+    Default = true,
+    Callback = function(value)
+        getgenv().GakuranConfig.ESP.ShowName = value
+    end
+})
+
+ESPTab:AddToggle({
+    Name = "Mostrar Distância",
+    Default = true,
+    Callback = function(value)
+        getgenv().GakuranConfig.ESP.ShowDistance = value
+    end
+})
+
+ESPTab:AddToggle({
+    Name = "Mostrar Vida",
+    Default = true,
+    Callback = function(value)
+        getgenv().GakuranConfig.ESP.ShowHealth = value
+    end
+})
+
+-- ABA COMBAT
+local CombatTab = Window:MakeTab({
+    Name = "⚔️ Combat",
+    Icon = "rbxassetid://7733954760"
+})
+
+CombatTab:AddToggle({
+    Name = "Auto Sprint",
+    Default = false,
+    Callback = function(value)
+        getgenv().GakuranConfig.Combat.AutoSprint = value
+    end
+})
+
+CombatTab:AddToggle({
+    Name = "No Ragdoll",
+    Default = false,
+    Callback = function(value)
+        getgenv().GakuranConfig.Combat.NoRagdoll = value
+    end
+})
+
+CombatTab:AddToggle({
+    Name = "No Slowdown",
+    Default = false,
+    Callback = function(value)
+        getgenv().GakuranConfig.Combat.NoSlowdown = value
+    end
+})
+
+-- ABA CONFIG
+local ConfigTab = Window:MakeTab({
+    Name = "⚙️ Config",
+    Icon = "rbxassetid://7733955511"
+})
+
+ConfigTab:AddButton({
+    Name = "Destruir Script",
+    Callback = function()
+        OrionLib:Destroy()
+        for player, _ in pairs(ESPObjects) do
+            RemoveESP(player)
+        end
+        if RhythmConnection then
+            RhythmConnection:Disconnect()
+        end
+    end
+})
+
+-- INICIALIZAÇÃO
+InitESP()
+InitCombat()
+
+-- LOOP PRINCIPAL
+RunService.RenderStepped:Connect(function()
+    CheckAttack()
+end)
+
+-- NOTIFICAÇÃO
+OrionLib:MakeNotification({
+    Name = "Gakuran Ultimate",
+    Content = "Script carregado com sucesso!",
+    Image = "rbxassetid://7734068321",
+    Time = 5
+})
+end
